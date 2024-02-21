@@ -30,6 +30,8 @@ void testZlib();
 // FlowManager
 void testFlowManager();
 
+void realEncryptString(const char *oriStr);
+
 /**
  * 测试加密和解密字符串
  */
@@ -296,19 +298,34 @@ void testProguardString2() {
 #include "handle_string/OnlyEncryptString.h"
 
 void testEncryptString() {
-    puts("testEncryptString");
+
+    realEncryptString("parseJson");
+    realEncryptString("execSweet");
+    realEncryptString("JNI_OnLoad");
+    realEncryptString("JNI_OnUnload");
+    realEncryptString("Post success");
+    realEncryptString("knockDoor");
+    realEncryptString("The Referrer is already exist.");
+    realEncryptString("handleAdId");
+    realEncryptString("jar");
+    realEncryptString("The AdId is already exist.");
+
+}
+
+
+void realEncryptString(const char *oriStr) {
+    puts("realEncryptString ");
     OnlyEncryptString onlyEncryptString;
 
-    auto oriStr = "Me1ONVU";
+
     cout << "   original    text : " << oriStr << endl;
     auto encryptStringResult = onlyEncryptString.encryptString(oriStr);
 
-    encryptStringResult = "FF84F9B02F97B73F0622E528C01EE986";
+    // encryptStringResult = "FF84F9B02F97B73F0622E528C01EE986";
     cout << "   Cipher      text : " << encryptStringResult << endl;
 
     auto decryptStringResult = onlyEncryptString.decryptString(encryptStringResult);
     cout << "   Decrypted   text : " << decryptStringResult << endl;
-
 
 }
 
@@ -317,12 +334,12 @@ int main() {
     // testEvpCase();
     //  test_fopen();
     //  testZlib();
-//    testFlowManager();
+    testFlowManager();
 
-     testProguardString();
+//     testProguardString();
     // 测试第二种
-    // testProguardString2();
-//     testEncryptString();
+//     testProguardString2();
+//    testEncryptString();
 
 
     return 0;
