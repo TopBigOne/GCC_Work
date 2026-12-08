@@ -111,7 +111,7 @@ macOS 的 `/dev/zero` 能打开、能 `read`，但**不支持 mmap**，这是系
 
 注意第三列的 **offset**：对设备来说，它通常不是"文件里的第几个字节"，而是驱动发给你的一个**编号**，用来告诉驱动"我要映射的是哪一块缓冲"。
 
-代码：[`FramebufferMapper::map_memory()`](stage5_device.cpp#L163) 里先做了两次 ioctl，拿到 `smem_len` 后才 mmap。
+代码：[`FramebufferMapper::map_memory()`](stage5_device.cpp#L170) 里先做了两次 ioctl，拿到 `smem_len` 后才 mmap。
 
 ### 3. 为什么设备映射几乎都用 MAP_SHARED
 
@@ -119,7 +119,7 @@ macOS 的 `/dev/zero` 能打开、能 `read`，但**不支持 mmap**，这是系
 
 所以显存、DMA 缓冲这类映射都必须用 `MAP_SHARED`，让写入直达设备内存。
 
-例外是 `/dev/zero`：它故意用 `MAP_PRIVATE`，因为我们要的正是"一块私有的清零内存"（见 [`DevZeroMapper::map_memory()`](stage5_device.cpp#L77)）。在 Linux 上，私有映射 `/dev/zero` 会被内核直接转成匿名映射，效果和 `MAP_ANONYMOUS` 完全一样。这是 `MAP_ANONYMOUS` 出现之前申请清零内存的老写法。
+例外是 `/dev/zero`：它故意用 `MAP_PRIVATE`，因为我们要的正是"一块私有的清零内存"（见 [`DevZeroMapper::map_memory()`](stage5_device.cpp#L83)）。在 Linux 上，私有映射 `/dev/zero` 会被内核直接转成匿名映射，效果和 `MAP_ANONYMOUS` 完全一样。这是 `MAP_ANONYMOUS` 出现之前申请清零内存的老写法。
 
 ### 4. remap_pfn_range 与 fault：驱动的两种实现
 
@@ -169,15 +169,15 @@ CPU 访问普通内存时会走缓存。但设备内存不一样：
 
 不管映射什么设备，流程都一样，只有每一步的细节不同。代码用模板方法模式把流程固定在基类里：
 
-- [`DeviceMapper`](stage5_device.h#L57) 声明了 4 个纯虚步骤：[`open_device()`](stage5_device.h#L67)、[`map_memory()`](stage5_device.h#L73)、[`process_data()`](stage5_device.h#L76)、[`unmap_memory()`](stage5_device.h#L83)。
-- [`DeviceMapper::run()`](stage5_device.cpp#L36) 按固定顺序调用它们，并负责出错处理：
+- [`DeviceMapper`](stage5_device.h#L57) 声明了 4 个纯虚步骤：[`open_device()`](stage5_device.h#L69)、[`map_memory()`](stage5_device.h#L78)、[`process_data()`](stage5_device.h#L83)、[`unmap_memory()`](stage5_device.h#L90)。
+- [`DeviceMapper::run()`](stage5_device.cpp#L42) 按固定顺序调用它们，并负责出错处理：
   - `open_device()` 失败直接返回；
-  - `map_memory()` 失败时调用 [`release_resources()`](stage5_device.cpp#L25) 关掉已打开的 fd；
+  - `map_memory()` 失败时调用 [`release_resources()`](stage5_device.cpp#L31) 关掉已打开的 fd；
   - `process_data()` 抛异常时，先 `unmap_memory()` 再把异常继续抛出。
-- 析构函数 [`~DeviceMapper()`](stage5_device.cpp#L20) 调用非虚的 `release_resources()` 兜底。这里故意不调用虚函数 `unmap_memory()`：基类析构时子类部分已经销毁，虚调用不会分派到子类。
+- 析构函数 [`~DeviceMapper()`](stage5_device.cpp#L26) 调用非虚的 `release_resources()` 兜底。这里故意不调用虚函数 `unmap_memory()`：基类析构时子类部分已经销毁，虚调用不会分派到子类。
 - 两个子类：
-  - [`DevZeroMapper`](stage5_device.h#L135)：打开 `/dev/zero`，用 [`page_size()`](stage5_device.cpp#L72)（`sysconf(_SC_PAGESIZE)`）映射一页，写入字符串和整数再读回。
-  - [`FramebufferMapper`](stage5_device.h#L181)（仅 Linux）：[`open_device()`](stage5_device.cpp#L147) 打开 `/dev/fb0`，[`map_memory()`](stage5_device.cpp#L163) 先 ioctl 再 mmap，[`process_data()`](stage5_device.cpp#L196) 只打印像素寻址公式、不真的画，避免弄花屏幕。
+  - [`DevZeroMapper`](stage5_device.h#L142)：打开 `/dev/zero`，用 [`page_size()`](stage5_device.cpp#L78)（`sysconf(_SC_PAGESIZE)`）映射一页，写入字符串和整数再读回。
+  - [`FramebufferMapper`](stage5_device.h#L188)（仅 Linux）：[`open_device()`](stage5_device.cpp#L154) 打开 `/dev/fb0`，[`map_memory()`](stage5_device.cpp#L170) 先 ioctl 再 mmap，[`process_data()`](stage5_device.cpp#L203) 只打印像素寻址公式、不真的画，避免弄花屏幕。
 
 ### 7. framebuffer 的像素寻址
 
@@ -245,6 +245,71 @@ macOS 的显示由 IOKit / Metal / Core Graphics 管理，没有 `/dev/fb*` 设�
 | 页大小 | x86_64 通常 4KB | Apple Silicon 16KB |
 
 更多系统调用细节见 [用到的系统调用](../../doc/1-用到的系统调用.md)。
+
+---
+
+## 实际项目：rk_work/day3_cam2h264（RK3588 摄像头 → H.264 编码）
+
+这一阶段讲的 V4L2、DMA-BUF、缓存一致性，在 RK3588 学习项目 `/Users/dev/Documents/AV/rk_work/day3_cam2h264` 里都在真实硬件上跑通了（IMX415 摄像头，`/dev/video22`）。本节把理论和真实代码对起来。
+
+> 下面的行号是 2026-10-27 的 `day3_cam2h264/src/main.cpp`（分支 `day3_cam2h264_m3`）。
+
+### 本阶段的内容，day3 用到了哪些
+
+| 本阶段讲的 | day3 用到了吗 | 在 day3 哪里 |
+|---|---|---|
+| `/dev/zero` 的 mmap | ❌ 没用 | 只是教学例子 |
+| framebuffer `/dev/fb0` | ❌ 没用 | 以后做显示会用 DRM，不用 fbdev |
+| **V4L2：REQBUFS + QUERYBUF + mmap(fd, offset)** | ✅ 完全一样 | M2：`main.cpp` 第 291、308、313 行 |
+| **DMA-BUF：从一个设备导出 → 导入另一个设备** | ✅ 用了 | M3：`VIDIOC_EXPBUF`（第 343 行）→ `mpp_buffer_import`（第 354 行）→ 硬件编码器 |
+| **缓存一致性 + `DMA_BUF_IOCTL_SYNC`** | ✅ 用了 | M6：`encode_with_cpu_copy()` 里的 `mpp_buffer_sync_begin / end`（第 218、226 行） |
+| DRM dumb buffer | ❌ 没直接用 | MPP 内部有 DRM 分配器，应用自己没调过 DRM |
+| 驱动侧的 `remap_pfn_range` / `fault` | ❌ 不写驱动 | 在 rkisp 摄像头驱动内部，看不到（没有查它用的是哪一种） |
+
+一句话：**本阶段是理论，day3_cam2h264 是在真实硬件上跑通的实例。**
+
+### 1. V4L2 mmap：本阶段知识点 2 = day3 的 M2
+
+| 本阶段 `demo_device_concepts()` 的步骤 | day3 `main.cpp` |
+|---|---|
+| 1. `open("/dev/video0", O_RDWR)` | 第 246 行 `open("/dev/video22", O_RDWR \| O_CLOEXEC)` |
+| 2. `ioctl(fd, VIDIOC_REQBUFS, &req)` | 第 291 行 `V4L2_CHECK(VIDIOC_REQBUFS, &requestBufs)`，要 4 块 |
+| 3. `ioctl(fd, VIDIOC_QUERYBUF, &buf)` 拿 offset、length | 第 308 行 `V4L2_CHECK(VIDIOC_QUERYBUF, &v4l2Buf)` |
+| 4. `mmap(NULL, buf.length, …, MAP_SHARED, fd, buf.m.offset)` | 第 313 行 `mmap(nullptr, planes->length, …, MAP_SHARED, g_videoFd, planes[0].m.mem_offset)` |
+| 5. QBUF / DQBUF 循环 | 第 128 行 `queue_buffer()`、第 166 行 `dequeue_buffer()` |
+
+**区别：单平面和多平面。** 本阶段用的是单平面写法（`buf.m.offset`、`buf.length`）。RK3588 的 ISP 节点只支持多平面（`V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE`），所以 offset 和 length 放在 `planes[0]` 里：`planes[0].m.mem_offset`、`planes[0].length`。道理一样，只是多了一层。
+
+**本阶段说的"假 offset"就是 `mem_offset`**：不是文件里的第几个字节，而是驱动发的编号，告诉驱动"我要映射第几块 buffer"。
+
+### 2. DMA-BUF：本阶段的 DMA-BUF 流程 = day3 的 M3
+
+| 本阶段的步骤 | 实际代码 |
+|---|---|
+| 从一个设备导出 DMA-BUF fd | day3 第 343 行 `ioctl(videoFd, VIDIOC_EXPBUF)` → `exportBuf.fd`（摄像头的 buffer） |
+| 导入另一个设备 | day3 第 354 行 `mpp_buffer_import(&mppBuf, &bufInfo)`（硬件编码器） |
+| mmap 这个 DMA-BUF fd | day3 没做（CPU 用的是 V4L2 mmap 出来的指针）。`rk_work/day3_camera_cache_test/main.cpp` 第 147 行做了：`mmap(nullptr, sizeBytes, …, MAP_SHARED, dmaBufFd, 0)`，fd 来自第 134 行 `DMA_HEAP_IOCTL_ALLOC` |
+
+本阶段说的"一块 buffer 从 Camera → GPU → Display，CPU 不做 memcpy"，在 day3 里是 **Camera → 编码器**。2026-10-21 在板子上用 `/sys/kernel/debug/dma_buf/bufinfo` 看到：摄像头的 4 块 buffer（分配者 `videobuf2_cma_sg`）上挂着硬件编码器 `fdbd0000.rkvenc-core`。
+
+### 3. 缓存一致性：本阶段知识点 5 = day3 的 M6
+
+本阶段说：DMA 缓冲如果是 cached 映射，CPU 写完要把缓存刷回内存，设备才能看到；dma-buf 用 `DMA_BUF_IOCTL_SYNC`。
+
+- **M6 拷贝版本**：CPU 把一帧 memcpy 到 MPP 申请的 cached 内存 `g_copyBuf`，前后用 `mpp_buffer_sync_begin / end` 包住。MPP 源码里这两个函数就是 `ioctl(fd, DMA_BUF_IOCTL_SYNC, …)`（`rk_code/external/mpp/osal/mpp_dmabuf.cpp` 第 33、49 行，标志 `DMA_BUF_SYNC_START` / `DMA_BUF_SYNC_END`）。
+- **实测（day3_camera_cache_test）**：读 3 MB，摄像头 buffer 0.35 ms、cached 的 dma_heap `system` 0.31 ms、`system-uncached` 3.07 ms → 摄像头 buffer 是 cached 的。
+- **零拷贝 vs 拷贝的代价（M6 实测，各 3 次平均）**：1080p30 时拷贝版本 CPU 10.0%，零拷贝 4.9%。
+
+### 4. MAP_SHARED：本阶段知识点 3
+
+day3 的 V4L2 mmap 和 day3_camera_cache_test 的 dma_buf mmap 都用 `MAP_SHARED`：ISP 写进 buffer 的画面，CPU 要能直接看到；用 `MAP_PRIVATE` 的话，写时复制出来的私有页和硬件就没关系了。
+
+### 相关文档（rk_work 里）
+
+- `day3_camera_cache_test/doc/open_ioctl_mmap是什么.md`：open / ioctl / mmap 从头讲，9 张图
+- `day3_cam2h264/doc/dma_buf_fd给了谁_从EXPBUF到编码器.md`：EXPBUF 的 fd 怎么一路交到编码器寄存器
+- `day3_cam2h264/doc/M6拷贝版本_CPU拷贝的5个步骤.md`：sync_begin / memcpy / sync_end 和 CPU 实测
+- `day3_camera_cache_test/readme.md`：cached / uncached 探针
 
 ---
 
